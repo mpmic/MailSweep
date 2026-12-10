@@ -47,11 +47,13 @@ _GMAIL_APP_PASSWORD_HELP = """\
 _OUTLOOK_HELP = """\
 <b>Outlook OAuth2 requires an Azure App Registration.</b><br><br>
 1. Go to <a href="https://portal.azure.com/">Azure Portal</a> →
-   Azure Active Directory → App registrations<br>
+   Microsoft Entra ID → App registrations<br>
 2. New registration → choose <i>Accounts in any organizational directory
    and personal Microsoft accounts</i><br>
-3. Add a Mobile/Desktop redirect URI: <code>https://login.microsoftonline.com/common/oauth2/nativeclient</code><br>
-4. Copy the Application (client) ID below."""
+3. Authentication → Add a platform → <i>Mobile and desktop applications</i>,
+   custom redirect URI: <code>http://localhost</code><br>
+4. On the same page set <i>Allow public client flows</i> to <b>Yes</b><br>
+5. Copy the Application (client) ID below."""
 
 _YAHOO_HELP = """\
 <b>Yahoo requires an App Password</b> (not your normal Yahoo password).<br><br>
@@ -133,6 +135,9 @@ class AccountDialog(QDialog):
         super().__init__(parent)
         self._account = account
         self._oauth_thread: QThread | None = None
+        # Keep a Python reference to the worker: without it the QObject is
+        # garbage-collected before the thread starts and run() never fires.
+        self._oauth_worker: _OAuthWorker | None = None
         self._oauth_progress: QProgressDialog | None = None
         self.setWindowTitle("Edit Account" if account else "Add Account")
         self.setMinimumWidth(460)
@@ -341,6 +346,7 @@ class AccountDialog(QDialog):
         worker.failure.connect(self._on_oauth_failure)
 
         self._oauth_thread = thread
+        self._oauth_worker = worker
         self._authorize_btn.setEnabled(False)
         self._authorize_status.setText("Opening browser…")
         self._authorize_status.setVisible(True)
@@ -352,12 +358,14 @@ class AccountDialog(QDialog):
         self._authorize_status.setText("Authorized!")
         self._authorize_status.setStyleSheet("color: green; font-weight: bold;")
         self._oauth_thread = None
+        self._oauth_worker = None
 
     def _on_oauth_failure(self, error: str) -> None:
         self._authorize_btn.setEnabled(True)
         self._authorize_status.setText("Failed")
         self._authorize_status.setStyleSheet("color: red;")
         self._oauth_thread = None
+        self._oauth_worker = None
         QMessageBox.critical(self, "Authorization Failed",
                              f"OAuth2 authorization failed:\n\n{error}")
 

@@ -92,7 +92,8 @@ def get_gmail_access_token(username: str) -> str | None:
 # ── Outlook / Microsoft ────────────────────────────────────────────────────────
 
 OUTLOOK_AUTHORITY = "https://login.microsoftonline.com/common"
-OUTLOOK_SCOPES = ["https://outlook.office365.com/IMAP.AccessAsUser.All", "offline_access"]
+# outlook.office.com works for both Microsoft 365 and personal Outlook.com/Hotmail/Live accounts
+OUTLOOK_SCOPES = ["https://outlook.office.com/IMAP.AccessAsUser.All", "offline_access"]
 OUTLOOK_TOKEN_KEY_PREFIX = "outlook"
 
 
@@ -105,7 +106,10 @@ def authorize_outlook(username: str, client_id: str) -> str | None:
         import msal
 
         app = msal.PublicClientApplication(client_id, authority=OUTLOOK_AUTHORITY)
-        result = app.acquire_token_interactive(scopes=OUTLOOK_SCOPES, login_hint=username)
+        # Redirect is http://localhost:<random port>; give up after 5 minutes instead of hanging forever.
+        result = app.acquire_token_interactive(
+            scopes=OUTLOOK_SCOPES, login_hint=username, timeout=300,
+        )
 
         if "error" in result:
             logger.error("MSAL error: %s — %s", result["error"], result.get("error_description"))
