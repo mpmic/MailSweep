@@ -92,6 +92,15 @@ def get_gmail_access_token(username: str) -> str | None:
 # ── Outlook / Microsoft ────────────────────────────────────────────────────────
 
 OUTLOOK_AUTHORITY = "https://login.microsoftonline.com/common"
+# Personal Microsoft accounts sign in through the /consumers endpoint. It works
+# whether the app registration allows "personal accounts only" or "any
+# organizational directory and personal accounts"; /common only works with the
+# latter and otherwise fails with a bare server_error.
+OUTLOOK_CONSUMERS_AUTHORITY = "https://login.microsoftonline.com/consumers"
+_CONSUMER_DOMAINS = ("outlook.", "hotmail.", "live.", "msn.com", "passport.com", "windowslive.com")
+
+# Keys never written to the log.
+_SECRET_KEYS = {"access_token", "refresh_token", "id_token", "code", "client_info"}
 # outlook.office.com works for both Microsoft 365 and personal Outlook.com/Hotmail/Live accounts
 # Do not list offline_access: MSAL adds it itself (so a refresh token is
 # returned) and rejects it as a "reserved" scope if passed explicitly.
@@ -99,35 +108,58 @@ OUTLOOK_SCOPES = ["https://outlook.office.com/IMAP.AccessAsUser.All"]
 OUTLOOK_TOKEN_KEY_PREFIX = "outlook"
 
 
+def outlook_authority_for(username: str) -> str:
+    """Return the sign-in endpoint for this address (consumers for personal accounts)."""
+    domain = username.rsplit("@", 1)[-1].lower()
+    if any(domain.startswith(d) or domain == d for d in _CONSUMER_DOMAINS):
+        return OUTLOOK_CONSUMERS_AUTHORITY
+    return OUTLOOK_AUTHORITY
+
+
+def _safe(result: dict | None) -> dict:
+    return {k: v for k, v in (result or {}).items() if k not in _SECRET_KEYS}
+
+
 def authorize_outlook(username: str, client_id: str) -> str | None:
     """
     Run the MSAL interactive desktop flow for Outlook/Office365.
-    Returns the access token on success.
+    Returns the access token on success; raises RuntimeError with the reason
+    on failure so the dialog can show it.
     """
-    try:
-        import msal
+    import msal
 
-        app = msal.PublicClientApplication(client_id, authority=OUTLOOK_AUTHORITY)
-        # Redirect is http://localhost:<random port>; give up after 5 minutes instead of hanging forever.
-        result = app.acquire_token_interactive(
-            scopes=OUTLOOK_SCOPES, login_hint=username, timeout=300,
-        )
+    authority = outlook_authority_for(username)
+    logger.info("Outlook OAuth2: signing in %s via %s", username, authority)
+    app = msal.PublicClientApplication(client_id, authority=authority)
+    # Redirect is http://localhost:<random port>; give up after 5 minutes instead of hanging forever.
+    result = app.acquire_token_interactive(
+        scopes=OUTLOOK_SCOPES, login_hint=username, timeout=300,
+    )
 
-        if "error" in result:
-            logger.error("MSAL error: %s — %s", result["error"], result.get("error_description"))
-            return None
+    if not result or "error" in result or "access_token" not in result:
+        logger.error("MSAL sign-in failed: %s", _safe(result))
+        err = (result or {}).get("error", "no response (timed out or browser closed)")
+        desc = (result or {}).get("error_description") or ""
+        hint = ""
+        if err == "server_error" and not desc:
+            hint = (
+                "\n\nMicrosoft gave no details. Check the Azure app registration:\n"
+                "• Supported account types must include personal Microsoft accounts\n"
+                "• Authentication → Mobile and desktop applications → http://localhost\n"
+                "• Allow public client flows = Yes\n"
+                "• Client ID is the Application (client) ID, not the Directory (tenant) ID"
+            )
+        raise RuntimeError(f"{err}: {desc}{hint}".rstrip(": "))
 
-        token_data = {
-            "access_token": result["access_token"],
-            "refresh_token": result.get("refresh_token"),
-            "client_id": client_id,
-        }
-        set_token(f"{OUTLOOK_TOKEN_KEY_PREFIX}:{username}", json.dumps(token_data))
-        return result["access_token"]
-
-    except Exception as exc:
-        logger.error("Outlook authorization failed: %s", exc)
-        return None
+    token_data = {
+        "access_token": result["access_token"],
+        "refresh_token": result.get("refresh_token"),
+        "client_id": client_id,
+        "authority": authority,
+    }
+    set_token(f"{OUTLOOK_TOKEN_KEY_PREFIX}:{username}", json.dumps(token_data))
+    logger.info("Outlook OAuth2: authorized %s (scopes: %s)", username, result.get("scope"))
+    return result["access_token"]
 
 
 def get_outlook_access_token(username: str) -> str | None:
@@ -146,7 +178,8 @@ def get_outlook_access_token(username: str) -> str | None:
         if not refresh_token:
             return data.get("access_token")
 
-        app = msal.PublicClientApplication(client_id, authority=OUTLOOK_AUTHORITY)
+        authority = data.get("authority") or outlook_authority_for(username)
+        app = msal.PublicClientApplication(client_id, authority=authority)
         result = app.acquire_token_by_refresh_token(refresh_token, scopes=OUTLOOK_SCOPES)
 
         if "error" in result:
