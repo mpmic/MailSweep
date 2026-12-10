@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import Any
+from typing import Any, Callable
 
 from mailsweep.utils.keyring_store import get_token, set_token
 
@@ -120,11 +120,20 @@ def _safe(result: dict | None) -> dict:
     return {k: v for k, v in (result or {}).items() if k not in _SECRET_KEYS}
 
 
-def authorize_outlook(username: str, client_id: str) -> str | None:
+def authorize_outlook(
+    username: str,
+    client_id: str,
+    on_device_code: Callable[[str, str], None] | None = None,
+) -> str | None:
     """
-    Run the MSAL interactive desktop flow for Outlook/Office365.
-    Returns the access token on success; raises RuntimeError with the reason
-    on failure so the dialog can show it.
+    Sign in to Outlook/Office365 and store the tokens.
+
+    Tries the browser flow (redirect to http://localhost) first. If Microsoft
+    answers with a bare ``server_error`` -- seen with personal accounts -- and
+    ``on_device_code`` is given, falls back to the device-code flow: the
+    callback receives (verification_uri, user_code) to show to the user.
+
+    Returns the access token; raises RuntimeError with the reason on failure.
     """
     import msal
 
@@ -136,7 +145,11 @@ def authorize_outlook(username: str, client_id: str) -> str | None:
         scopes=OUTLOOK_SCOPES, login_hint=username, timeout=300,
     )
 
-    if not result or "error" in result or "access_token" not in result:
+    if _failed(result) and (result or {}).get("error") == "server_error" and on_device_code:
+        logger.warning("Browser sign-in returned %s; trying device-code sign-in", _safe(result))
+        result = _device_code_sign_in(app, on_device_code)
+
+    if _failed(result):
         logger.error("MSAL sign-in failed: %s", _safe(result))
         err = (result or {}).get("error", "no response (timed out or browser closed)")
         desc = (result or {}).get("error_description") or ""
@@ -160,6 +173,25 @@ def authorize_outlook(username: str, client_id: str) -> str | None:
     set_token(f"{OUTLOOK_TOKEN_KEY_PREFIX}:{username}", json.dumps(token_data))
     logger.info("Outlook OAuth2: authorized %s (scopes: %s)", username, result.get("scope"))
     return result["access_token"]
+
+
+def _failed(result: dict | None) -> bool:
+    return not result or "error" in result or "access_token" not in result
+
+
+def _device_code_sign_in(app, on_device_code: Callable[[str, str], None]) -> dict:
+    """Device-code flow: user enters a short code at microsoft.com/devicelogin.
+
+    Needs "Allow public client flows = Yes" on the app registration.
+    Blocks until the user finishes or the code expires (~15 minutes).
+    """
+    flow = app.initiate_device_flow(scopes=OUTLOOK_SCOPES)
+    if "user_code" not in flow:
+        return flow  # carries error / error_description
+    logger.info("Outlook OAuth2: device code issued, waiting for sign-in at %s",
+                flow.get("verification_uri"))
+    on_device_code(flow["verification_uri"], flow["user_code"])
+    return app.acquire_token_by_device_flow(flow)
 
 
 def get_outlook_access_token(username: str) -> str | None:

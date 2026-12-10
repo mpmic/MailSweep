@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import logging
 
-from PyQt6.QtCore import QObject, QThread, pyqtSignal
+from PyQt6.QtCore import QObject, Qt, QThread, pyqtSignal
 from PyQt6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -96,6 +96,7 @@ class _OAuthWorker(QObject):
     """Runs the blocking OAuth browser flow on a background thread."""
     success = pyqtSignal(str)   # access_token
     failure = pyqtSignal(str)   # error message
+    device_code = pyqtSignal(str, str)  # verification_uri, user_code
     finished = pyqtSignal()
 
     def __init__(self, auth_type: AuthType, username: str,
@@ -113,7 +114,10 @@ class _OAuthWorker(QObject):
                 token = authorize_gmail(self._username, self._client_id, self._client_secret)
             else:
                 from mailsweep.imap.oauth2 import authorize_outlook
-                token = authorize_outlook(self._username, self._client_id)
+                token = authorize_outlook(
+                    self._username, self._client_id,
+                    on_device_code=self.device_code.emit,
+                )
 
             if token:
                 self.success.emit(token)
@@ -344,6 +348,7 @@ class AccountDialog(QDialog):
         thread.finished.connect(thread.deleteLater)
         worker.success.connect(self._on_oauth_success)
         worker.failure.connect(self._on_oauth_failure)
+        worker.device_code.connect(self._on_device_code)
 
         self._oauth_thread = thread
         self._oauth_worker = worker
@@ -352,6 +357,33 @@ class AccountDialog(QDialog):
         self._authorize_status.setVisible(True)
 
         thread.start()
+
+    def _on_device_code(self, uri: str, code: str) -> None:
+        """Browser sign-in failed; show the device code and open the sign-in page."""
+        from PyQt6.QtCore import QUrl
+        from PyQt6.QtGui import QDesktopServices, QGuiApplication
+
+        QGuiApplication.clipboard().setText(code)
+        self._authorize_status.setText(f"Enter code {code} in the browser")
+        self._authorize_status.setTextInteractionFlags(
+            self._authorize_status.textInteractionFlags()
+            | Qt.TextInteractionFlag.TextSelectableByMouse
+        )
+        QDesktopServices.openUrl(QUrl(uri))
+        box = QMessageBox(
+            QMessageBox.Icon.Information,
+            "Sign in with a code",
+            "Browser sign-in failed, so MailSweep switched to code sign-in.\n\n"
+            f"1. Go to {uri} (it should have opened)\n"
+            f"2. Enter this code (already copied to the clipboard):\n\n    {code}\n\n"
+            "3. Sign in with your Outlook account and accept the permissions.\n\n"
+            "MailSweep continues by itself once you're done.",
+            QMessageBox.StandardButton.Ok,
+            self,
+        )
+        box.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        box.setModal(False)
+        box.show()
 
     def _on_oauth_success(self, token: str) -> None:
         self._authorize_btn.setEnabled(True)
