@@ -93,7 +93,9 @@ def get_gmail_access_token(username: str) -> str | None:
 
 OUTLOOK_AUTHORITY = "https://login.microsoftonline.com/common"
 # outlook.office.com works for both Microsoft 365 and personal Outlook.com/Hotmail/Live accounts
-OUTLOOK_SCOPES = ["https://outlook.office.com/IMAP.AccessAsUser.All", "offline_access"]
+# Do not list offline_access: MSAL adds it itself (so a refresh token is
+# returned) and rejects it as a "reserved" scope if passed explicitly.
+OUTLOOK_SCOPES = ["https://outlook.office.com/IMAP.AccessAsUser.All"]
 OUTLOOK_TOKEN_KEY_PREFIX = "outlook"
 
 
